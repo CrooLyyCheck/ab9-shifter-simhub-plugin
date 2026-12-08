@@ -432,3 +432,266 @@ overflowed negative, the first write never fired, and **every constant force in 
 dead** while looking perfectly healthy in logs and UI. Explicit `primed` booleans replaced the
 sentinel. Symptom to recognise: walls and detents feel absent while calibration still visibly
 moves the stick.
+## Wine CDC discovery, 2026-11-09
+
+Read-only checks on the local AB9 found Linux USB `346e:1000`, CDC `ttyACM0`, `cdc_acm`,
+interface `00` with `INTERFACE=2/2/0`, and a valid matching MODALIAS. Wine exposed `COM33` but
+only the HID `MI_02` USB registry entry, not the Windows `MI_00` + `usbser` record searched by
+the original native-configuration discovery. AZOM's log separately reported sysfs discovery.
+An earlier USB disconnect was real; after reconnection, the remaining failure was the plugin's
+Windows-only discovery assumption.
+
+The new path matched the actual CDC node to `prefix/dosdevices/com33` using zero-access
+`GetFileInformationByHandle` metadata. This was first verified on a pseudoterminal without
+serial reads/writes, then on the exact AB9. A standalone production `RefreshAsync` read returned
+**COM33, firmware 1.1.5.2, native shifter input mode 1, CanManage=True**. No parameter write,
+force effect, preparation or polarity calibration was invoked. Logs are retained locally under
+`artifacts/discovery-fix/`. This verifies discovery and reads, not physical force behavior.
+
+## Wine Force Feedback discovery, 2026-11-09
+
+After the user started the installed build, CDC reads/preparation succeeded, but the user's
+polarity action failed at device opening. SimHub logged DirectInput `0x80004001` (`E_NOTIMPL` /
+unsupported). With SimHub stopped, an x86 SharpDX metadata-only probe found the physical AB9
+at VID/PID `346E:1000`, eight axes, 128 buttons, flags Attached/Emulated, **no ForceFeedback flag
+and zero effects**. Wine's raw-HID parser trace reported unexpected parents for several PID
+subcollections and no usable device-control report. No acquire, reset, effect creation, force
+playback or parameter write was used in these probes.
+
+Linux's input node advertised FF capabilities and was readable/writable by the desktop user.
+An isolated Btrfs copy of the prefix tested Wine's evdev backend while preserving raw HID for
+the virtual shifter. It exposed a second AB9 interface with eight axes, 79 buttons, the
+ForceFeedback capability and **eleven effects**: constant, ramp, square, sine, triangle,
+sawtooth up/down, spring, damper, inertia and friction. The first matching interface had no
+axes/buttons or FFB, so first-VID/PID-match selection still failed.
+
+The same configuration was then installed in the SimHub prefix. The production query-only
+selector skipped the non-FFB interface and selected the eleven-effect interface. The virtual
+shifter remained enumerated. This is metadata evidence, not verification of rendered forces,
+timing, physical polarity or Linux condition-effect behavior. Logs and registry/DLL backups
+are retained locally under `artifacts/ffb-diagnosis/`.
+
+## Wine calibration axis mismatch, 2026-11-09
+
+The user's next supervised calibration opened the evdev-backed AB9 and ran the effects.
+At both 10% and 20% probe force, X constant/spring measurements produced scores around
+24000–25000 counts, while both Y measurements scored exactly zero. The user confirmed that
+the **forward/back probes physically moved the lever left/right**. This establishes an axis
+routing problem in this setup; a zero calibration score by itself would not establish no
+motion, because it is the sum of two signed probe agreements.
+
+Before the transport correction, the plugin expressed each X/Y constant and spring as a separate one-axis DirectInput
+effect. Wine 11.17's evdev transport uses the first polar direction and condition-array slots
+in Linux's fixed X/Y frame. This is a concrete compatibility suspect for the observed Y-to-X
+behavior, not a confirmed hardware-tested correction. The generic `inconclusive` message can
+also occur on Windows; no corresponding Windows trace was supplied to establish its cause.
+No further force increase, automatic calibration or polarity override was performed by the agent.
+
+The subsequent software correction encodes Wine forces with explicit X/Y vectors and puts Y
+spring data in the second physical condition slot. Twenty new pure regressions reproduce the
+old Y-to-X failure and exercise all four probes through an independent Wine/evdev routing
+model. A no-device x86 .NET Framework probe exercised the actual production parameter builders
+and `EffectSet.Apply` with a **null joystick**: Windows retained its original single-axis
+parameters, Wine used axes `[0,4]` and directions `[1,0]` / `[0,1]`, signed magnitudes and every
+condition field were preserved, unused slots stayed zero, and a free frame cleared both axes.
+No device could be acquired or commanded by that probe. The corrected DLL was installed;
+the later supervised calibration is recorded below. Evidence for the software checks is in
+`artifacts/axis-fix/`.
+
+## Linux calibration confirmation and COM inventory recovery, 2026-11-09
+
+The user's subsequent SimHub log at 04:22 recorded all four conclusive measurements with the
+paired Wine transport: constant X **-24123**, constant Y **-24034**, spring X **18927**, spring Y
+**12247** counts. It logged `Calibration complete; force cap lifted.` The saved rig facts agree:
+both constant signs inverted, both spring signs correct, setup complete. These are this Wine/
+evdev transport's measurements; they differ from the original Windows path above and must not
+be copied between installations as universal device signs. This verifies the supervised probes,
+not game acceptance, timing or a force soak.
+
+Later, USB and DirectInput still saw the base, but the running host reported no matching COM
+alias. The existing detector worked again after stopping SimHub. Its Wine path still depended
+on Windows' serial inventory. A controlled regression temporarily omitted COM33 from that
+inventory without changing its filesystem alias: the preceding DLL reproduced the exact error,
+and the corrected DLL selected COM33. The inventory entry was restored in `finally` in both
+checks. Wine discovery now enumerates current prefix aliases directly, retaining exact AB9
+sysfs and target-identity checks; the connected R9 variant `346E:0012` is excluded.
+
+A synchronous call to the production read-only transaction returned **COM33, firmware 1.1.5.2,
+flight mode 0, CanManage=True**. An earlier threaded standalone helper exceeded its 12-second
+wait; no production transaction timing was changed. The host was left stopped with its master
+off, retaining completed setup and the measured signs. No force, calibration or parameter-write
+action was run by the agent. Evidence is under `artifacts/port-reconnect/`.
+
+## Driving reconnects identified as R9, 2026-11-09
+
+The user reported reconnects while driving and could not distinguish R9 from AB9. Correlated
+logs for 17:45–18:05 Europe/Warsaw identify **twelve R9 USB disconnects** (`346E:0012`, physical
+USB path `3-2`) between **17:54:07.192 and 17:58:19.342**. SimHub independently recorded ten
+`MOZA_R9_Base: device lost` events. AZOM reported serial I/O errors and reconnected its R9 port.
+
+The first kernel removal at 17:54:07.192 precedes AZOM I/O errors at 17:54:07.570 and the
+SimHub loss at 17:54:07.574; AZOM's reconnect decision follows at 17:54:08.072. This establishes
+bus-level disappearance of R9, not its cause. It does not distinguish cable/port, firmware,
+driver or force traffic, power, or deliberate handling of the base.
+
+AB9 (`346E:1000`, path `3-1`) had no kernel disconnect or plugin loss/reopen messages in that
+window. The UDP bridge had no timeout, session loss or restart messages. Both devices' current
+USB `power/control` values were `on` at inspection; no power or device settings were changed.
+No force test or attempted reconnection was run. The correlated incident report and excerpts
+are retained locally under `artifacts/reconnect-diagnosis/`.
+
+The user later identified **Assetto Corsa via Content Manager**: FFB briefly stopped and
+resumed with a game stutter, without a startup calibration sweep. R9 is directly on USB port
+`3-2` of AMD controller `0000:13:00.0` (`1022:43fd`), using the in-tree
+`hid-universal-pidff` driver on Fedora kernel `7.2.15-200.fc44.x86_64`; AZOM reports firmware
+`1.2.10.13`. At inspection its runtime power status was active, `power/control=on`, with zero
+runtime-suspended time. No controller-wide reset, over-current or AER fault was found near the
+removals. The unrelated `usb 1-1` descriptor errors in the excerpt belong to another controller.
+
+Read-only `/proc` inspection found R9 evdev read/write handles in the game, SimHub and Stream
+Deck Wine prefixes; SimHub/AZOM also held its CDC port. This is **not proof of competing force
+writes**: Wine opens evdev read/write while enumerating devices. The saved game steering device
+is R9, with the virtual shifter listed separately. Saved AZOM plugin LFE effects and all saved
+R9 ShakeIt effect containers were disabled. No USB packet capture or comparison drive was
+performed, so the cause remains unassigned; these observations must not become a claim that
+firmware, the cable or simultaneous Wine clients caused the removals.
+
+## Forza controller ordering observed on Linux, 2026-11-22
+
+The user reported **Forza Horizon 6 steering on R9 but no FFB**, with R9 shown as **Device 2**.
+The active saved raw-controller profile points both steering and FFB at `346E:0012`, R9,
+with motor index 0. It does not point FFB at AB9. Some other saved bindings refer to old R9
+PID `0002` and a `1234:BEAD` shifter, rather than the current bridge's `0001:AB09`; these
+were observed, not edited. The kernel inspection did not show the USB removals from the
+separate November 9 incident.
+
+After the user closed Forza and SimHub, a metadata-only DirectInput helper ran in the game's
+own Xodus Nexus prefix/runtime (`11.0-experimental-g86b2e622`). It neither acquired a device
+nor created or played an effect. Its actual zero-based enumeration was **virtual shifter 0,
+R9 1, physical AB9 2**. R9 advertised FFB and ten effect types, including constant force and
+damper. The legacy saved joystick IDs had R9=0, physical AB9=1 and virtual shifter=2, so those
+IDs must not be used as evidence of DirectInput enumeration order.
+
+For a reversible comparison, the physical AB9 and virtual shifter were disabled **only in
+the Forza prefix**, using Wine's `HKCU\Software\Wine\DirectInput\Joysticks` per-name values.
+The same helper then enumerated **only R9, index 0, with FFB capability intact**. This
+temporarily removes shifter input from Forza. The user was asked to launch the game manually
+with SimHub closed and reported **R9 as Device 1, still no FFB**. The kernel also recorded
+three R9 USB removals at 17:21:23.877896, 17:21:25.689896 and 17:21:27.457898. The user then
+clarified that the base stayed powered and connected, but they switched a custom rim without
+buttons for KS Pro during this interval. The removals therefore cannot yet be classified as
+spontaneous failures. No further removal was found after 17:21:28 in the subsequent inspection.
+Forza requested FFB factories at 17:21:23.572; whether initialization, the rim swap or another
+cause explains the removals is unresolved. A stale in-game FFB handle is a hypothesis, not a
+measurement. A repeat with KS Pro fitted before startup and no rim changes was requested.
+Neither the ordering cause nor a working R9+AB9 setup has been established. Logs, the narrowly
+scoped registry change and its restoration script are under `artifacts/forza-ffb-diagnosis/`.
+
+The user then restarted Forza with KS Pro already fitted, kept SimHub closed and reported
+**FFB working after restart**. No new R9 USB removal was found in that repeat's inspected
+window. This demonstrates a working force path; it does not isolate the precise removal
+mechanism or prove that ordering cannot matter with additional devices present.
+
+After the user closed Forza and requested restoration, virtual-shifter visibility was restored
+in its prefix; physical AB9 remains hidden from that game's DirectInput enumeration so SimHub
+can own the physical force device. The metadata helper now lists virtual shifter plus R9 with
+FFB, without physical AB9. The unused Forza custom profile 4 was copied from the user's KS Pro
+profile 3 and bound to virtual sequential buttons 8/9 (zero-based), plus direct gear buttons
+0–7. Other profiles and active selection were preserved, with a backup. Combined in-game FFB
+and shifter validation for that original identity is recorded next. No standalone physical effect probe or calibration ran;
+the user's requested subsequent normal SimHub restart resumed its saved enabled profile.
+
+The combined repeat with the original virtual shifter returned **shifter working, R9 FFB
+absent**, R9 shown as Device 2. After game exit, profile 4's saved primary and FFB destination
+had changed from R9 to `0001:AB09`, the input-only shifter. This establishes a saved routing
+fault, not any force output by that virtual device.
+
+An optional native receiver mirror, **AB9 Virtual Shifter (Forza)** at local virtual identity
+`0006:7F09:AB09`, was then deployed without changing the original controller identity. The
+Forza prefix hides the original virtual device and physical AB9; custom profile 4 uses the
+new mirror for gears and R9 for steering/FFB. A query-only helper in the exact game runtime
+verified **R9 index 0 with FFB, mirror index 1 without FFB**, and identical order and instance
+GUIDs after receiver restart. SimHub's own prefix still exposes the original virtual device
+and physical AB9 FFB. The alias event node has working desktop read/write access through
+existing Fedora rules. All 34 receiver/UHID/process tests passed, including the real C# sender.
+The user then launched SimHub normally and Forza on custom wheel profile 4 and confirmed
+**R9 as Device 1, FFB working and AB9 sequential shifting working together**. The saved active
+profile retains R9 as both primary and FFB destination. This validates this specific combined
+setup; H-pattern/analog output, other games and a long USB/force soak were not established by
+this test. The deployed mirror requires no per-start visibility toggling.
+
+A later live edit of sequential up/down inside Forza's settings lost FFB despite R9 remaining
+Device 1. The saved profile still targets R9 for steering/primary/FFB and correctly preserves
+the user's swapped mirror buttons (up 9/down 8, zero-based); no new R9 USB removal was found.
+This differs from the earlier saved retarget to the virtual shifter. A game-only restart with
+SimHub kept running restored FFB, according to the user. Rebinding throttle to the same input
+then stopped FFB again. Saving/reloading input mappings is therefore a repeatable trigger in
+this setup, while the inspected saved routing and device order remain correct. The internal
+mechanism and a no-restart correction are not established. The confirmed workaround is to
+save all desired bindings and fully restart Forza once, preserving the saved changes and
+leaving SimHub running. This does not imply every graphics/audio setting causes the fault.
+
+Later the same evening, the user reported no FFB without editing bindings in the new session.
+Inspection at 22:24 found profile 4's saved primary and FFB destination both set to
+**2131340041 (`7F09:AB09`, the input-only Forza mirror)**. Its steering inputs still targeted
+R9; the input file's modification time was 19:24:51. After both applications were closed,
+query-only metadata in the exact game runtime again showed R9 first with ten effect types
+and the mirror second without FFB, retaining the previously recorded instance GUIDs. The two
+destination fields were restored to **879624210 (R9)** without changing any binding or other
+profile. A local, game-specific Nexus wrapper now checks/repairs these fields before the
+game's Wine entry point. This demonstrates that the alias ordering alone did not prevent
+every later saved-routing fault. That session also had an R9 USB removal 27.525 s
+after the game's process start, measured from monotonic timestamps; no cause or deliberate
+handling was assigned to this newer removal. A saved-routing repair does not repair USB.
+
+The first repeat after installing the guard had another R9 removal at 22:32:50.995780,
+27.851 s after the game's process start. The user reported R9 was no longer Device 1.
+A further game restart with the guard unchanged returned **working FFB**, according to
+the user. A passive capture from 22:36:41.950 for 120.034 s contains **64,964 packets**, one
+R9 address (10), **no recorded URB errors and no USB removal within that capture window**.
+The saved primary/FFB destination remains R9 and the Nexus log confirms the guard ran.
+This validates working FFB in that repeat, not a cause or repair of the earlier removals.
+
+The subsequent report of shifter forces without gear changes had saved **raw-controller
+profile 3** active, whose shift commands use R9 paddle buttons 13/12. The bridge was connected;
+profile 4 already used the Forza mirror's buttons 9/8 and retained R9 as FFB destination.
+With Forza closed, only the active raw-controller profile choice was changed to profile 4.
+The next launch retained that choice, and the user confirmed **R9 FFB and AB9 sequential
+shifting working together**. No input binding or force setting changed in this correction.
+
+At 22:53 a further shifter failure again had raw-controller profile 3 active, with its R9
+paddle assignments. The native bridge remained active and connected; the reason the selected
+profile returned to 3 was not established. A later correction therefore assigns AB9 sequential
+up/down in both profiles 3/4 and preserves the entire original profile-3 binding set in the
+previously empty profile 5. The game's own `media/inputmappingprofiles.zip` contains external
+shifter/pedal examples with `IsPrimary=0`; the local mirror bindings now follow those examples,
+with R9 still explicitly primary/FFB. No force settings changed. The new mapping and launch
+guard were verified in software; combined hardware confirmation on profile 3 is pending.
+
+## Unexpected R9 motion reported, 2026-11-22
+
+The user subsequently reported that Forza **spontaneously lost focus**, followed by R9
+pulling strongly to one side. They did not see which window gained focus, and confirmed that
+R9 was subsequently powered off and Forza closed. No reproduction, force probe, device
+acquisition, calibration, firmware update or force-setting change was performed for this
+investigation. A force effect remaining active after game updates stop is consistent with the
+reported behavior, but has not been demonstrated by an effect or USB trace. The observation
+does not establish inverted FFB during normal driving or justify changing polarity.
+
+Read-only inspection of the 18:36 SimHub startup confirms that the shifter plugin opened
+**MOZA AB9 FFB Base**, with saved identity `346E:1000`. Forza's saved active input mapping at
+inspection was custom profile **3**, rather than the combined setup previously validated on
+profile 4; its primary and FFB destination still point to R9 `346E:0012`, motor 0. AZOM logged
+selection of its FH6 profile at 18:37:15.788. That profile's saved `FfbReverse` is 0; this is
+not a measurement of the game's force direction or a live readback of the base.
+
+The kernel records nine R9 removals from USB path `3-2` between 18:40:25.448900 and
+18:44:49.662977. AZOM's first serial error follows the first removal, at 18:40:25.887.
+The user confirms **no rim, cable or power changes around 18:40**. The six removals between
+18:40:25 and 18:40:47 were therefore uncommanded from their perspective; later events could
+include deliberate responses to the power-off instruction. The underlying cause and the
+ordering of focus loss versus USB removal remain unassigned. Existing game logs contain no
+matching input/focus diagnostics, and the inspected compositor log does not identify which
+window gained focus. Extracted settings, timestamped excerpts and these limitations are
+retained locally under `artifacts/r9-unexpected-force/`. No corrective force setting has been
+validated.
